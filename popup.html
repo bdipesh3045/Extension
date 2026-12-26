@@ -30,10 +30,9 @@
 <button id="clear" hidden>Forget listing</button>
 <p id="localNote" hidden>Forget removes IDs from this browser only.</p>
 </section>
-<div id="matches" hidden></div>
-<button id="saveProperty" disabled>Find parcel to save</button>
+<button id="saveProperty" disabled>Save to DreamBuilds</button>
 <p id="saveStatus" role="status" aria-live="polite"></p>
-<p class="saveNote">Finding a new parcel uses one land search from your plan. Nothing is saved until you confirm the match. Several parcels are saved into one folder.</p>
+<p class="saveNote">Saves the link, address, county and parcel IDs. The parcel is looked up when you open the listing in DreamBuilds.</p>
 <button id="find">Open address in DreamBuilds ↗</button>
 <output role="status"></output>
 <details><summary>Paste listing text</summary>
@@ -43,6 +42,6 @@
 <label for="origin">App URL (production, demo or localhost)</label>
 <input id="origin" type="url" placeholder="https://your-app.example">
 <button id="save">Save URL</button>
-<p>Open address sends only the address. Finding and saving a parcel sends its ID, county and listing link to your backend, plus the address when a folder is created. Forget affects this browser only.</p></details>
+<p>Open address sends only the address. Saving a listing sends its link, address, county and parcel IDs to your backend. Forget affects this browser only.</p></details>
 </main>
 <script src="parser.js"></script><script src="state.js"></script><script src="listing.js"></script><script src="popup-auth.js"></script><script src="popup.js"></script></html>

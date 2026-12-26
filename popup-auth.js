@@ -9,29 +9,14 @@ const signedIn = (() => {
   const signIn = document.querySelector('#signIn');
   const signOut = document.querySelector('#signOut');
   const save = document.querySelector('#saveProperty');
-  const matchList = document.querySelector('#matches');
   const saveStatus = document.querySelector('#saveStatus');
   let state, working = false, timer;
   const tell = text => notice.textContent = text;
-  const savable = () => (state?.matches || []).filter(match => match.uuid);
-  function renderMatches() {
-    matchList.hidden = !state?.matches;
-    matchList.replaceChildren(...(state?.matches || []).map(match => {
-      const row = document.createElement('p'), id = document.createElement('strong');
-      id.textContent = match.id;
-      row.append(id, ` ${match.error || [match.label, match.acres !== null && `${match.acres.toFixed(2)} acres`, match.savedId && 'already saved'].filter(Boolean).join(' · ')}`);
-      if (match.error) row.className = 'failed';
-      return row;
-    }));
-    const count = savable().length;
-    save.textContent = count ? `Confirm and save ${count === 1 ? 'parcel' : `${count} parcels`}` : 'Find parcel to save';
-  }
-  function saveMessage({ saved, folder, failed }) {
-    const done = saved ? `Saved ${saved} parcel${saved === 1 ? '' : 's'}${folder ? ` in folder "${folder}"` : ' to DreamBuilds'}.` : 'Nothing was saved.';
-    return [done, ...failed.map(({ id, error }) => `${id}: ${error}`)].join(' ');
+  function saveMessage({ created, opened }) {
+    if (created) return 'Saved. Open it in DreamBuilds to look up the parcel.';
+    return opened ? 'You already saved this listing and looked it up in DreamBuilds.' : 'Already saved. Its details are up to date.';
   }
   function render() {
-    renderMatches();
     account.textContent = state?.user ? state.user.email || state.user.displayName || 'Google user' : '';
     welcome.hidden = !!state?.user;
     app.hidden = !state?.user;
@@ -75,18 +60,14 @@ const signedIn = (() => {
   signIn.onclick = () => action('account:signIn', {
     progress: 'Complete Google sign-in in the window Chrome opens.', success: () => 'Signed in with Google.' });
   signOut.onclick = () => action('account:signOut', { progress: 'Signing out…', success: () => 'Signed out of DreamBuilds.' });
-  save.onclick = () => {
-    const shared = { extra: { address: document.querySelector('#address').value.trim() },
-      permission: state?.apiPermission, output: text => saveStatus.textContent = text };
-    if (savable().length) return action('property:save', { ...shared, progress: 'Saving…', success: ({ result }) => saveMessage(result) });
-    return action('property:lookup', { ...shared, progress: 'Finding parcel…',
-      success: () => savable().length ? 'Check the match above, then confirm.' : 'No parcel could be matched.' });
-  };
-  // Editing or rescanning the listing invalidates its match.
+  save.onclick = () => action('property:save', {
+    extra: { address: document.querySelector('#address').value.trim() },
+    permission: state?.apiPermission, output: text => saveStatus.textContent = text,
+    progress: 'Saving…', success: ({ result }) => saveMessage(result) });
+  // Editing or rescanning the listing makes the last save message out of date.
   chrome.storage.session.onChanged.addListener(changes => {
     if (!changes.record || working) return;
     saveStatus.textContent = '';
-    refresh();
   });
   refresh();
   return unlocked;
