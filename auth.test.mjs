@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-import { createAuthService, backendBase, propertyRequest, errorMessage, UserError } from './auth.mjs';
+import { createAuthService, backendBase, listingRequest, errorMessage, UserError } from './auth.mjs';
 const require = createRequire(import.meta.url);
 const config = {
   firebase: { apiKey: 'public-key', projectId: 'test-project', appId: 'test-app' },
@@ -11,13 +11,20 @@ const config = {
 const record = { address: '123 Main St, Heber, AZ 85928', ids: ['20127009A'],
   state: { name: 'Arizona', path: '/us/az' }, county: { name: 'Navajo County', slug: 'navajo' },
   source: 'https://www.zillow.com/homedetails/example/123_zpid/' };
-const property = propertyRequest(record, record.address);
-assert.deepEqual(property, { address: record.address, path: '/us/az/navajo', ids: ['20127009A'], source: record.source });
-assert.throws(() => propertyRequest(record, 'Different property'), /match/);
-assert.throws(() => propertyRequest({ ...record, ids: [] }, record.address), /parcel ID/);
-assert.throws(() => propertyRequest({ ...record, ids: Array.from({ length: 21 }, (_, i) => `100${i}`) }, record.address), /20/);
-assert.throws(() => propertyRequest({ ...record, county: null }, record.address), /county/);
-assert.throws(() => propertyRequest({ ...record, source: 'https://zillow.com.evil.test/' }, record.address), /listing URL/);
+const listing = listingRequest(record, record.address);
+assert.deepEqual(listing, { url: record.source, address: record.address, path: '/us/az/navajo', parcel_numbers: ['20127009A'] });
+assert.deepEqual(listingRequest({ ...record, ids: ['1001', '1002', '1001'] }, record.address).parcel_numbers, ['1001', '1002']);
+// The backend can find the parcel from the address later, so a missing ID or county does not block saving.
+assert.deepEqual(listingRequest({ ...record, ids: [], county: null }, record.address), { url: record.source, address: record.address });
+assert.deepEqual(listingRequest({ ...record, address: '' }, ''), { url: record.source, path: '/us/az/navajo', parcel_numbers: ['20127009A'] });
+assert.throws(() => listingRequest(undefined, ''), /Open a/);
+assert.throws(() => listingRequest(record, 'Different property'), /match/);
+assert.throws(() => listingRequest({ ...record, address: '', county: null }, ''), /address/);
+assert.throws(() => listingRequest({ ...record, address: 'A'.repeat(256) }, 'A'.repeat(256)), /too long/);
+assert.throws(() => listingRequest({ ...record, ids: ['<script>123'] }, record.address), /parcel ID/);
+assert.throws(() => listingRequest({ ...record, ids: Array.from({ length: 21 }, (_, i) => `100${i}`) }, record.address), /20/);
+for (const source of ['', 'https://zillow.com.evil.test/', 'http://www.zillow.com/homedetails/1_zpid/', 'https://user:pass@www.zillow.com/'])
+  assert.throws(() => listingRequest({ ...record, source }, record.address), /Zillow or Realtor/);
 assert.equal(backendBase({ backendOrigin: 'http://localhost:8000' }).origin, 'http://localhost:8000');
 assert.equal(backendBase({ backendOrigin: '' }), null);
 for (const backendOrigin of ['http://api.example.com', 'https://user:pass@api.example.com', 'https://api.example.com/other', 'https://api.example.com?token=secret'])
@@ -25,12 +32,8 @@ for (const backendOrigin of ['http://api.example.com', 'https://user:pass@api.ex
 
 const auth = { currentUser: null };
 const requests = [], removed = [];
-const UUID = '6fd59b60-4fa8-4049-99cc-f46322c8587e', UUID2 = '7fd59b60-4fa8-4049-99cc-f46322c8587e';
 const reply = (status, body = {}) => ({ ok: status < 300, status, json: async () => body });
-const parcel = (uuid = UUID, savedId = null) => reply(200, { location: { count: 1, results: [{ uuid,
-  address: { street: '123 Main St', city: 'Heber', state: 'AZ', zip_code: '85928' }, lot: { acres: 1.25 },
-  account: { saved: !!savedId, saved_property_id: savedId } }] } });
-let respond = () => parcel(), loginFailure, signInCount = 0, cleared = false, tokenCount = 0;
+let respond = () => reply(201, { id: 7 }), loginFailure, signInCount = 0, cleared = false, tokenCount = 0;
 const user = { uid: 'firebase-user-1', email: 'person@example.com', displayName: 'Person',
   getIdToken: async () => `firebase-token-${++tokenCount}` };
 const dependencies = {
@@ -52,82 +55,44 @@ const dependencies = {
   fetch: async (url, options) => { requests.push([url, options]); return respond(new URL(url).pathname, options.body && JSON.parse(options.body), options.method); }
 };
 const service = createAuthService(dependencies);
-await assert.rejects(service.lookup(property), /Sign in/);
+await assert.rejects(service.save(listing), /Sign in/);
 assert.equal(requests.length, 0);
 await service.signIn();
 const state = await service.status();
 assert.equal(state.user.uid, user.uid);
 assert.equal(JSON.stringify(state).includes('token'), false);
 assert.equal(state.apiPermission, 'https://api.example.com/*');
-const match = { id: '20127009A', uuid: UUID, label: '123 Main St, Heber, AZ, 85928', acres: 1.25, savedId: null };
-assert.deepEqual(await service.lookup(property), [match]);
-assert.equal(requests[0][0], 'https://api.example.com/api/v1/find/parcels/by-apn/');
-assert.deepEqual(JSON.parse(requests[0][1].body), { parcel_number: '20127009A', path: '/us/az/navajo' });
+assert.deepEqual(await service.save(listing), { created: true });
+assert.equal(requests.length, 1, 'One click sends one request');
+assert.equal(requests[0][0], 'https://api.example.com/api/v1/accounts/saved-listings/');
+assert.equal(requests[0][1].method, 'POST');
+assert.deepEqual(JSON.parse(requests[0][1].body), listing);
 assert.equal(requests[0][1].headers.Authorization, 'Bearer firebase-token-1');
 assert.equal(requests[0][1].redirect, 'error');
 assert.equal(requests[0][1].credentials, 'omit');
-
-// Lookup outcomes: no match, ambiguous, quota (stops further paid lookups), bad session.
-respond = () => reply(200, { location: { count: 0, results: [] } });
-assert.match((await service.lookup(property))[0].error, /No parcel/);
-respond = () => reply(409, { code: 'ambiguous_parcel_number' });
-assert.match((await service.lookup(property))[0].error, /several parcels/);
-let calls = requests.length;
-respond = () => reply(402, { code: 'quota_exceeded' });
-const limited = await service.lookup({ ...property, ids: ['1001', '1002', '1003'] });
-assert.equal(requests.length, calls + 1);
-assert.equal(limited.length, 3);
-assert.ok(limited.every(item => /plan/.test(item.error)));
-calls = requests.length;
-respond = () => reply(401);
-await assert.rejects(service.lookup(property), /rejected your session/);
-assert.equal(requests.length, calls + 1, 'Never automatically replay a request');
-
-// One parcel is saved without a folder; an existing save counts as saved.
-const job = { address: record.address, path: property.path, source: record.source };
-const seen = [];
-respond = (path, body, method) => { seen.push([method, path, body]); return reply(201, { id: 7 }); };
-assert.deepEqual(await service.save({ ...job, matches: [match] }), { saved: 1, folder: null, failed: [] });
-assert.deepEqual(seen, [['POST', '/api/v1/accounts/saved-properties/', { parcel_uuid: UUID, notes: record.source }]]);
-respond = () => reply(400, { details: { parcel: ['This property is already saved.'] } });
-assert.equal((await service.save({ ...job, matches: [match] })).saved, 1);
-respond = () => reply(400, { details: { parcel_uuid: ['Parcel not found.'] } });
-assert.equal((await service.save({ ...job, matches: [match] })).failed.length, 1);
-respond = () => reply(403);
-assert.match((await service.save({ ...job, matches: [match] })).failed[0].error, /verified/);
-
-// Several parcels share a folder: reuse by name, add saved ones, keep partial successes.
-const second = { ...match, id: '20127002B', uuid: UUID2, savedId: 9 };
-seen.length = 0;
-respond = (path, body, method) => {
-  seen.push([method, path, body]);
-  if (method === 'GET') return reply(200, [{ id: 12, name: record.address.toUpperCase() }]);
-  return path.includes('/property-folders/') ? reply(500) : reply(201, { id: 8 });
-};
-const partial = await service.save({ ...job, matches: [match, second] });
-assert.equal(partial.saved, 1);
-assert.equal(partial.folder, record.address);
-assert.equal(partial.failed[0].id, '20127002B');
-assert.deepEqual(seen.slice(1), [
-  ['POST', '/api/v1/accounts/saved-properties/', { parcel_uuid: UUID, notes: record.source, folder_ids: [12] }],
-  ['POST', '/api/v1/accounts/property-folders/12/properties/', { saved_property_id: 9 }]]);
-// Retry after an uncertain save: find the existing row, then put it in the new folder.
-seen.length = 0;
-respond = (path, body, method) => {
-  seen.push([method, path, body]);
-  if (method === 'GET') return reply(200, []);
-  if (path.endsWith('/property-folders/')) return reply(201, { id: 13 });
-  if (path.endsWith('/by-apn/')) return parcel(UUID, 7);
-  return path.endsWith('/saved-properties/') ? reply(400, { details: { parcel: ['saved'] } }) : reply(200);
-};
-assert.equal((await service.save({ ...job, matches: [match, second] })).saved, 2);
-assert.deepEqual(seen[1][2], { name: record.address });
-assert.ok(seen.some(([, path, body]) => path.endsWith('/13/properties/') && body.saved_property_id === 7));
-respond = () => parcel();
+respond = () => reply(200, { id: 7 });
+assert.deepEqual(await service.save(listing), { created: false });
+for (const [status, message] of [[400, /did not accept/], [401, /rejected your session/], [403, /verified/],
+  [404, /does not support/], [429, /Too many/], [500, /could not save/]]) {
+  const calls = requests.length;
+  respond = () => reply(status);
+  await assert.rejects(service.save(listing), message);
+  assert.equal(requests.length, calls + 1, 'Never automatically replay a request');
+}
+// A success status alone is not proof: the reply must contain the saved listing.
+for (const body of [null, {}, { id: '7' }, { detail: 'ok' }]) {
+  respond = () => reply(201, body);
+  await assert.rejects(service.save(listing), /did not confirm/);
+}
+respond = () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('HTML page'); } });
+await assert.rejects(service.save(listing), /did not confirm/);
+respond = () => { throw new TypeError('offline'); };
+await assert.rejects(service.save(listing), /Could not reach/);
+respond = () => reply(201, { id: 7 });
 await service.signOut();
 assert.equal(auth.currentUser, null);
 assert.equal(cleared, true);
-await assert.rejects(service.lookup(property), /Sign in/);
+await assert.rejects(service.save(listing), /Sign in/);
 loginFailure = Object.assign(new Error('provider failure'), { code: 'auth/invalid-credential' });
 await assert.rejects(service.signIn());
 assert.deepEqual(removed, ['google-access-token']);
@@ -167,11 +132,10 @@ const chrome = {
     remove: async key => { delete session[key]; }
   } }
 };
-respond = () => parcel();
 const source = readFileSync(new URL('./background.mjs', import.meta.url), 'utf8')
   .replace(/import[\s\S]*?from '[^']+';\n/g, '');
 vm.runInNewContext(source, {
-  chrome, config, createAuthService, propertyRequest, UserError, errorMessage, URL,
+  chrome, config, createAuthService, listingRequest, errorMessage, URL,
   initializeApp: () => ({}), initializeAuth: () => workerAuth,
   indexedDBLocalPersistence: {}, GoogleAuthProvider: { credential: dependencies.googleCredential },
   signInWithCredential: dependencies.signInWithCredential, signOut: dependencies.signOut,
@@ -187,24 +151,50 @@ const dispatch = message => new Promise(resolve => {
   assert.equal(listener(message, { id: 'trusted-extension', url: 'chrome-extension://trusted-extension/popup.html?clear' }, resolve), true);
 });
 const before = requests.length;
-assert.equal((await dispatch({ type: 'property:lookup', address: 'Wrong address' })).ok, false);
-assert.equal((await dispatch({ type: 'property:save', address: record.address })).ok, false, 'Save needs a reviewed match');
+assert.equal((await dispatch({ type: 'property:save', address: 'Wrong address' })).ok, false);
 assert.equal(requests.length, before);
-const looked = await dispatch({ type: 'property:lookup', address: record.address, url: 'https://evil.test' });
-assert.equal(looked.state.matches[0].uuid, UUID);
-session.record = { ...record, county: { name: 'Apache County', slug: 'apache' } };
-assert.equal((await dispatch({ type: 'account:status' })).state.matches, null, 'Edited listings need a new match');
-assert.equal((await dispatch({ type: 'property:save', address: record.address })).ok, false);
-session.record = record;
-respond = () => reply(201, { id: 7 });
-const done = await dispatch({ type: 'property:save', address: record.address, matches: [{ uuid: 'evil' }] });
-assert.equal(done.result.saved, 1);
-assert.equal(done.state.matches, null);
-assert.equal(JSON.parse(requests.at(-1)[1].body).parcel_uuid, UUID);
-respond = () => parcel();
-await dispatch({ type: 'property:lookup', address: record.address });
+const done = await dispatch({ type: 'property:save', address: record.address, url: 'https://evil.test', parcel_numbers: ['999'] });
+assert.equal(done.result.created, true);
+assert.equal(requests.length, before + 1);
+assert.deepEqual(JSON.parse(requests.at(-1)[1].body), listing, 'The worker reads the captured listing, not the message');
 await dispatch({ type: 'account:signOut' });
-assert.equal(session.matches, undefined, 'Matches never cross accounts');
+assert.equal((await dispatch({ type: 'property:save', address: record.address })).ok, false);
+
+// The popup shows "Saved" only after a confirmed reply, and offers Save again when the listing changes.
+const nodes = {};
+const element = selector => nodes[selector] ??= { textContent: '', value: '', className: '', style: {} };
+let recordChanged, answer;
+const account = { configured: true, backendConfigured: true, busy: false, apiPermission: 'https://api.example.com/*', user: { email: 'person@example.com' } };
+const popupChrome = {
+  runtime: { sendMessage: async ({ type }) => type === 'property:save' ? answer() : { ok: true, state: account } },
+  permissions: { request: async () => true },
+  storage: { session: { onChanged: { addListener: fn => { recordChanged = fn; } } } }
+};
+vm.runInNewContext(readFileSync(new URL('./popup-auth.js', import.meta.url), 'utf8'),
+  { document: { querySelector: element }, chrome: popupChrome, setTimeout, clearTimeout });
+await new Promise(resolve => setImmediate(resolve));
+element('#address').value = record.address;
+const button = element('#saveProperty'), result = element('#saveStatus');
+assert.equal(button.disabled, false);
+answer = async () => ({ ok: false, error: 'Could not reach the backend.' });
+await button.onclick();
+assert.deepEqual([button.textContent, button.disabled, result.className], ['Save', false, 'failed']);
+assert.equal(result.textContent, 'Could not reach the backend.');
+answer = async () => ({ ok: true, state: account, result: { created: true } });
+await button.onclick();
+assert.deepEqual([button.textContent, button.disabled, result.className], ['Saved ✓', true, 'done']);
+assert.equal(result.textContent, `${record.address} is saved to your DreamBuilds account.`);
+recordChanged({ record: {} });
+assert.deepEqual([button.textContent, button.disabled, result.textContent], ['Save', false, '']);
+answer = async () => { recordChanged({ record: {} }); return { ok: true, state: account, result: { created: true } }; };
+await button.onclick();
+assert.equal(button.textContent, 'Save', 'A listing edited during the save can be saved again');
+
+answer = async () => ({ ok: true, state: account, result: { created: false } });
+await button.onclick();
+assert.equal(button.textContent, 'Saved ✓');
+await element('#signOut').onclick();
+assert.deepEqual([button.textContent, result.textContent], ['Save', ''], 'Saved never carries over to another account');
 
 // Verify the backend middleware calls Firebase Admin and never accepts a client-supplied UID.
 const requireFirebaseUser = require('./backend/require-firebase-user.cjs');

@@ -2,6 +2,7 @@
 const signedIn = (() => {
   const welcome = document.querySelector('#welcome');
   const app = document.querySelector('#app');
+  const scene = document.querySelector('#scene');
   let unlock;
   const unlocked = new Promise(resolve => { unlock = resolve; });
   const account = document.querySelector('#accountStatus');
@@ -9,36 +10,20 @@ const signedIn = (() => {
   const signIn = document.querySelector('#signIn');
   const signOut = document.querySelector('#signOut');
   const save = document.querySelector('#saveProperty');
-  const matchList = document.querySelector('#matches');
   const saveStatus = document.querySelector('#saveStatus');
-  let state, working = false, timer;
+  let state, working = false, saved = false, edits = 0, timer;
   const tell = text => notice.textContent = text;
-  const savable = () => (state?.matches || []).filter(match => match.uuid);
-  function renderMatches() {
-    matchList.hidden = !state?.matches;
-    matchList.replaceChildren(...(state?.matches || []).map(match => {
-      const row = document.createElement('p'), id = document.createElement('strong');
-      id.textContent = match.id;
-      row.append(id, ` ${match.error || [match.label, match.acres !== null && `${match.acres.toFixed(2)} acres`, match.savedId && 'already saved'].filter(Boolean).join(' · ')}`);
-      if (match.error) row.className = 'failed';
-      return row;
-    }));
-    const count = savable().length;
-    save.textContent = count ? `Confirm and save ${count === 1 ? 'parcel' : `${count} parcels`}` : 'Find parcel to save';
-  }
-  function saveMessage({ saved, folder, failed }) {
-    const done = saved ? `Saved ${saved} parcel${saved === 1 ? '' : 's'}${folder ? ` in folder "${folder}"` : ' to DreamBuilds'}.` : 'Nothing was saved.';
-    return [done, ...failed.map(({ id, error }) => `${id}: ${error}`)].join(' ');
-  }
   function render() {
-    renderMatches();
     account.textContent = state?.user ? state.user.email || state.user.displayName || 'Google user' : '';
     welcome.hidden = !!state?.user;
     app.hidden = !state?.user;
+    scene.style.display = welcome.hidden ? 'none' : 'block';
     if (state?.user) unlock();
     signIn.disabled = working || !state?.configured || state.busy;
     signOut.disabled = working || !!state?.busy;
-    save.disabled = working || !state?.user || !state.backendConfigured || state.busy;
+    save.textContent = saved ? 'Saved ✓' : 'Save';
+    save.className = saved ? 'saved' : '';
+    save.disabled = working || saved || !state?.user || !state.backendConfigured || state.busy;
     if (!notice.textContent && state && !state.configured) tell('Google sign-in needs setup. Follow the Google sign-in section in README.md.');
     else if (!notice.textContent && state && !state.backendConfigured) tell('Sign-in is available. Configure the backend to enable saving.');
   }
@@ -64,8 +49,8 @@ const signedIn = (() => {
       // Called directly from the click; ask for access only to the configured API host.
       if (permission && !await chrome.permissions.request({ origins: [permission] }))
         throw Error('Backend access was not granted. Nothing has been sent.');
-      output(success(await send(type, extra)));
-    } catch (error) { output(error.message); }
+      output(...[success(await send(type, extra))].flat());
+    } catch (error) { output(error.message, 'failed'); }
     finally {
       working = false;
       try { await send('account:status'); } catch {}
@@ -74,19 +59,31 @@ const signedIn = (() => {
   }
   signIn.onclick = () => action('account:signIn', {
     progress: 'Complete Google sign-in in the window Chrome opens.', success: () => 'Signed in with Google.' });
-  signOut.onclick = () => action('account:signOut', { progress: 'Signing out…', success: () => 'Signed out of DreamBuilds.' });
+  signOut.onclick = () => action('account:signOut', { progress: 'Signing out…', success: () => {
+    saved = false; // A saved listing belongs to the account that saved it.
+    showResult('');
+    return 'Signed out of DreamBuilds.';
+  } });
+  const showResult = (text, kind = '') => { saveStatus.textContent = text; saveStatus.className = kind; };
   save.onclick = () => {
-    const shared = { extra: { address: document.querySelector('#address').value.trim() },
-      permission: state?.apiPermission, output: text => saveStatus.textContent = text };
-    if (savable().length) return action('property:save', { ...shared, progress: 'Saving…', success: ({ result }) => saveMessage(result) });
-    return action('property:lookup', { ...shared, progress: 'Finding parcel…',
-      success: () => savable().length ? 'Check the match above, then confirm.' : 'No parcel could be matched.' });
+    const before = edits, address = document.querySelector('#address').value.trim();
+    return action('property:save', {
+      extra: { address },
+      permission: state?.apiPermission, output: showResult, progress: 'Saving…',
+      // The worker reports success only after the backend returned the saved listing.
+      success: ({ result }) => {
+        saved = edits === before;
+        return [`${address || 'This listing'} is ${result.created ? 'saved to' : 'already in'} your DreamBuilds account.`, 'done'];
+      } });
   };
-  // Editing or rescanning the listing invalidates its match.
+  // The last result belongs to the previous version of the listing.
   chrome.storage.session.onChanged.addListener(changes => {
-    if (!changes.record || working) return;
-    saveStatus.textContent = '';
-    refresh();
+    if (!changes.record) return;
+    edits++;
+    saved = false;
+    if (working) return;
+    showResult('');
+    render();
   });
   refresh();
   return unlocked;

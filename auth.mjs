@@ -12,9 +12,11 @@ export function errorMessage(error) {
   return 'Could not complete this action. Check the Firebase and Google sign-in configuration.';
 }
 
-export const MAX_PARCELS = 20; // Each new parcel lookup is a paid call and uses the account's quota.
-const FOLDER_NAME_MAX = 80;
-const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+// Limits of the backend's saved-listings endpoint.
+const MAX_PARCELS = 20;
+const MAX_ADDRESS = 255;
+const MAX_URL = 500;
+const LISTING_HOSTS = ['zillow.com', 'www.zillow.com', 'realtor.com', 'www.realtor.com'];
 
 export function backendBase(config) {
   if (!config.backendOrigin) return null;
@@ -28,27 +30,31 @@ export function backendBase(config) {
   return base;
 }
 
-// Turns the reviewed listing into lookup input: one county path and its parcel IDs.
-export function propertyRequest(record, address) {
-  if (!record || !address || address !== record.address || address.length > 500 || /^https?:/i.test(address))
-    throw new UserError('Review a listing first. The address must match the displayed property.');
-  if (!Array.isArray(record.ids) || !record.ids.length ||
-      record.ids.some(id => typeof id !== 'string' || id.length > 40 ||
-        !/^[a-z0-9][a-z0-9 ./-]*$/i.test(id) || id.replace(/\D/g, '').length < 3))
-    throw new UserError('Review at least one valid parcel ID before saving.');
+function listingUrl(source) {
+  let url;
+  try { url = new URL(source); } catch { url = null; }
+  if (url?.protocol !== 'https:' || url.username || url.password || !LISTING_HOSTS.includes(url.hostname) || url.href.length > MAX_URL)
+    throw new UserError('Open a Zillow or Realtor.com listing before saving.');
+  return url.href;
+}
+
+// Turns the captured listing into the backend's request body. Unknown values are left out:
+// the backend needs an address, or parcel IDs with their county.
+export function listingRequest(record, address) {
+  if (!record) throw new UserError('Open a Zillow or Realtor.com listing before saving.');
+  if (address !== record.address) throw new UserError('The address must match the displayed property.');
+  const url = listingUrl(record.source);
+  if (address.length > MAX_ADDRESS) throw new UserError('The listing address is too long to save.');
   const ids = [...new Set(record.ids)];
+  if (ids.some(id => typeof id !== 'string' || id.length > 40 ||
+      !/^[a-z0-9][a-z0-9 ./-]*$/i.test(id) || id.replace(/\D/g, '').length < 3))
+    throw new UserError('Remove the invalid parcel ID before saving.');
   if (ids.length > MAX_PARCELS) throw new UserError(`Save at most ${MAX_PARCELS} parcels at once. Forget the ones you do not need.`);
-  const path = `${record.state?.path}/${record.county?.slug}`;
-  if (!record.county?.slug || !/^\/us\/[a-z]{2}\/[a-z0-9-]+$/.test(path))
-    throw new UserError('Set the state and county before saving.');
-  if (record.source) {
-    let source;
-    try { source = new URL(record.source); } catch { throw new UserError('Invalid listing URL.'); }
-    if (source.protocol !== 'https:' || source.username || source.password ||
-        !['zillow.com', 'www.zillow.com', 'realtor.com', 'www.realtor.com'].includes(source.hostname))
-      throw new UserError('Invalid listing URL.');
-  }
-  return { address, path, ids, source: record.source || null };
+  const county = record.county?.slug ? `${record.state?.path}/${record.county.slug}` : '';
+  const path = /^\/us\/[a-z]{2}\/[a-z0-9-]+$/.test(county) ? county : '';
+  if (!address && !(ids.length && path))
+    throw new UserError('No address was found. Add a parcel ID and set the county before saving.');
+  return { url, ...(address && { address }), ...(path && { path }), ...(ids.length && { parcel_numbers: ids }) };
 }
 
 // Dependencies are supplied by the background worker; tests use simulated Google/Firebase clients.
@@ -72,8 +78,8 @@ export function createAuthService({ config, oauthClientId, identity, getAuth,
       user: user ? { uid: user.uid, displayName: user.displayName || '', email: user.email || '' } : null
     };
   }
-  // Returns { status, ok, data }. Backend error text is never shown; each caller maps the status.
-  async function call(path, body) {
+  // Backend error text is never shown; the caller maps any remaining status.
+  async function post(path, body) {
     const base = backendBase(config);
     if (!base) throw new UserError('Set the backend origin in config.mjs before saving.');
     if (!configured()) throw new UserError('Set up Google sign-in first.');
@@ -84,9 +90,9 @@ export function createAuthService({ config, oauthClientId, identity, getAuth,
     let response;
     try {
       response = await request(new URL(`/api/v1/${path}`, base).href, {
-        method: body ? 'POST' : 'GET',
-        headers: { Authorization: `Bearer ${token}`, ...(body && { 'Content-Type': 'application/json' }) },
-        ...(body && { body: JSON.stringify(body) }),
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
         credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', cache: 'no-store',
         signal: AbortSignal.timeout(20000)
       });
@@ -97,52 +103,7 @@ export function createAuthService({ config, oauthClientId, identity, getAuth,
     if (response.status === 401) throw new UserError('The backend rejected your session. Sign out and sign in again.');
     if (response.status === 403) throw new UserError('Your account cannot save properties. Check that your email is verified.');
     if (response.status === 429) throw new UserError('Too many requests. Please try again later.');
-    const data = await response.json().catch(() => null);
-    return { status: response.status, ok: response.ok, data };
-  }
-  async function findParcel(id, path) {
-    const { status, ok, data } = await call('find/parcels/by-apn/', { parcel_number: id, path });
-    if (status === 402) return { id, error: 'Your plan has no land searches left.', limit: true };
-    if (status === 409) return { id, error: 'This number matches several parcels. Pick the parcel in DreamBuilds.' };
-    if (status === 400) return { id, error: 'The backend did not accept this parcel number or county.' };
-    if (!ok) return { id, error: 'Parcel lookup is unavailable. Try again later.' };
-    const parcel = data?.location?.results?.[0];
-    if (!parcel) return { id, error: 'No parcel with this number in this county. Check both.' };
-    if (!UUID.test(parcel.uuid)) return { id, error: 'The backend returned an unreadable parcel.' };
-    const { street, city, state, zip_code: zip } = parcel.address || {};
-    return {
-      id, uuid: parcel.uuid,
-      label: [street, city, state, zip].filter(Boolean).join(', ').slice(0, 200) || 'No address on record',
-      acres: Number.isFinite(parcel.lot?.acres) ? parcel.lot.acres : null,
-      savedId: Number.isInteger(parcel.account?.saved_property_id) ? parcel.account.saved_property_id : null
-    };
-  }
-  async function findOrCreateFolder(address) {
-    const name = address.trim().replace(/\s+/g, ' ').slice(0, FOLDER_NAME_MAX).trim();
-    const list = await call('accounts/property-folders/');
-    if (!list.ok || !Array.isArray(list.data)) throw new UserError('Could not load your folders. Nothing was saved.');
-    const existing = list.data.find(folder => folder.name?.toLowerCase() === name.toLowerCase());
-    if (existing) return { id: existing.id, name };
-    const created = await call('accounts/property-folders/', { name });
-    if (!created.ok || !created.data?.id) throw new UserError('Could not create a folder. Nothing was saved.');
-    return { id: created.data.id, name };
-  }
-  async function saveParcel(match, { path, source, folder }) {
-    let { savedId } = match;
-    if (!savedId) {
-      const { ok, status, data } = await call('accounts/saved-properties/', {
-        parcel_uuid: match.uuid, ...(source && { notes: source }), ...(folder && { folder_ids: [folder.id] })
-      });
-      if (ok) return;
-      if (status !== 400 || !data?.details?.parcel) throw new UserError('The backend could not save this parcel.');
-      // Already saved, for example by an earlier request whose reply was lost.
-      if (!folder) return;
-      savedId = (await findParcel(match.id, path)).savedId;
-      if (!savedId) throw new UserError('Already saved, but could not be added to the folder.');
-    }
-    if (!folder) return;
-    const added = await call(`accounts/property-folders/${folder.id}/properties/`, { saved_property_id: savedId });
-    if (!added.ok) throw new UserError('Already saved, but could not be added to the folder.');
+    return response;
   }
   return {
     status,
@@ -166,28 +127,17 @@ export function createAuthService({ config, oauthClientId, identity, getAuth,
       try { await identity.clearAllCachedAuthTokens(); }
       catch { throw new UserError('Signed out of DreamBuilds, but Chrome could not clear its Google authorization cache.'); }
     }),
-    // Looks parcels up one at a time so an exhausted quota stops the rest.
-    lookup: ({ ids, path }) => exclusive(async () => {
-      const matches = [];
-      let limit = null;
-      for (const id of ids) {
-        const { limit: reached, ...match } = limit ? { id, error: limit } : await findParcel(id, path);
-        if (reached) limit = match.error;
-        matches.push(match);
-      }
-      return matches;
-    }),
-    // One parcel is saved on its own. Several go into one folder named after the listing address.
-    save: ({ address, path, source, matches }) => exclusive(async () => {
-      const parcels = [...new Map(matches.filter(match => match.uuid).map(match => [match.uuid, match])).values()];
-      if (!parcels.length) throw new UserError('Find a matching parcel before saving.');
-      const folder = parcels.length > 1 ? await findOrCreateFolder(address) : null;
-      const failed = [];
-      for (const match of parcels) {
-        try { await saveParcel(match, { path, source, folder }); }
-        catch (error) { failed.push({ id: match.id, error: errorMessage(error) }); }
-      }
-      return { saved: parcels.length - failed.length, folder: folder?.name || null, failed };
+    // Saves the listing as captured. The parcel lookup happens later in DreamBuilds, so no land search is used.
+    save: listing => exclusive(async () => {
+      const response = await post('accounts/saved-listings/', listing);
+      const { ok, status: code } = response;
+      if (code === 400) throw new UserError('The backend did not accept this listing. Check it, or open or delete listings already waiting in DreamBuilds.');
+      if (code === 404) throw new UserError('This backend does not support saved listings yet. Update the backend.');
+      if (!ok) throw new UserError('The backend could not save this listing. Please try again later.');
+      // A success status alone is not proof; the reply must contain the saved listing.
+      const saved = await response.json().catch(() => null);
+      if (!Number.isInteger(saved?.id)) throw new UserError('The backend did not confirm the save. It is safe to try again.');
+      return { created: code === 201 };
     })
   };
 }
