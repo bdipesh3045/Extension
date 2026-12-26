@@ -1,0 +1,48 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>DreamBuilds Parcel Finder</title>
+<link rel="stylesheet" href="style.css">
+<header><img width="28" height="28" src="icon.png" alt="">DreamBuilds <small>Parcel Finder</small></header>
+<section id="welcome" hidden>
+<h1>Sign in to DreamBuilds</h1>
+<p>Find parcel numbers on property listings and save them to your account. New here? Google sign-in creates your account.</p>
+<button id="signIn" disabled><svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>Continue with Google</button>
+</section>
+<p id="accountNotice" role="status" aria-live="polite"></p>
+<main id="app" hidden>
+<div id="account"><span id="accountStatus"></span><button id="signOut">Sign out</button></div>
+<form id="search"><label for="address">Address or Zillow / Realtor.com link</label>
+<div><input id="address" required maxlength="500" placeholder="Street, city, state or ZIP"></div><div class="searchActions"><button>Search Zillow ↗</button><button id="realtor">Search Realtor.com ↗</button></div></form>
+<section>
+<small id="site"></small><h2 id="title">Open a property listing</h2>
+<div id="state" hidden><span id="name"></span><strong id="county"></strong><code id="path"></code><button id="copyState">Copy path</button>
+<details id="countyEdit"><summary>Set county manually</summary>
+<label for="countyInput">County or parish name</label>
+<input id="countyInput" maxlength="50" placeholder="e.g. Navajo">
+<button id="applyCounty">Apply</button></details></div>
+<p id="hint">Open Parcel Finder on a Zillow or Realtor.com property page.</p>
+<div id="rows"></div>
+<div id="fallback" hidden>
+<button id="lookup">Search for parcel records ↗</button>
+<label for="manualId">Parcel ID from a property record</label>
+<div class="manual"><input id="manualId" maxlength="40" placeholder="Enter one parcel ID"><button id="addId">Add ID</button></div>
+</div>
+<button id="retry" hidden>Retry scan</button>
+<button id="copy" hidden>Copy all IDs</button>
+<button id="clear" hidden>Forget listing</button>
+<p id="localNote" hidden>Forget removes IDs from this browser only.</p>
+</section>
+<div id="matches" hidden></div>
+<button id="saveProperty" disabled>Find parcel to save</button>
+<p id="saveStatus" role="status" aria-live="polite"></p>
+<p class="saveNote">Finding a new parcel uses one land search from your plan. Nothing is saved until you confirm the match. Several parcels are saved into one folder.</p>
+<button id="find">Open address in DreamBuilds ↗</button>
+<output role="status"></output>
+<details><summary>Paste listing text</summary>
+<textarea rows="4" placeholder="Parcel number: 201-27-009A" aria-label="Listing text"></textarea>
+<button id="parse">Check text</button></details>
+<details><summary>DreamBuilds settings</summary>
+<label for="origin">App URL (production, demo or localhost)</label>
+<input id="origin" type="url" placeholder="https://your-app.example">
+<button id="save">Save URL</button>
+<p>Open address sends only the address. Finding and saving a parcel sends its ID, county and listing link to your backend, plus the address when a folder is created. Forget affects this browser only.</p></details>
+</main>
+<script src="parser.js"></script><script src="state.js"></script><script src="listing.js"></script><script src="popup-auth.js"></script><script src="popup.js"></script></html>
