@@ -24,7 +24,7 @@ const signedIn = (() => {
     save.textContent = saved ? 'Saved ✓' : 'Save';
     save.className = saved ? 'saved' : '';
     save.disabled = working || saved || !state?.user || !state.backendConfigured || state.busy;
-    if (!notice.textContent && state && !state.configured) tell('Google sign-in needs setup. Follow the Google sign-in section in README.md.');
+    if (!notice.textContent && state && !state.configured) tell('Google sign-in needs setup. Follow docs/local-setup.md.');
     else if (!notice.textContent && state && !state.backendConfigured) tell('Sign-in is available. Configure the backend to enable saving.');
   }
   async function send(type, extra = {}) {
